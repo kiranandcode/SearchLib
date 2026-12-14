@@ -464,7 +464,7 @@ final class Launcher: NSObject, NSTextFieldDelegate {
     func hide() { fileQuery?.stop(); panel.orderOut(nil) }
 }
 
-// MARK: - Hotkey: Option-Space
+// MARK: - Hotkey: Command-Space (Spotlight's own shortcut is turned off)
 
 var launcher: Launcher!
 
@@ -475,7 +475,7 @@ func registerHotKey() {
         return noErr
     }, 1, &spec, nil, nil)
     var ref: EventHotKeyRef?
-    RegisterEventHotKey(UInt32(kVK_Space), UInt32(optionKey),
+    RegisterEventHotKey(UInt32(kVK_Space), UInt32(cmdKey),
                         EventHotKeyID(signature: OSType(0x53534348), id: 1),
                         GetApplicationEventTarget(), 0, &ref)
 }

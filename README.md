@@ -84,7 +84,7 @@ is proved with no `sorry` and only Lean's standard axioms.
 
 ## The launcher
 
-`app/` is a macOS launcher on SearchLib. Press ⌥Space, type, press Enter.
+`app/` is a macOS launcher on SearchLib. Press ⌘Space, type, press Enter.
 It reads every application from Spotlight's index through `NSMetadataQuery`,
 orders them by Spotlight's own use count and last-used date, and adds
 matching files from your home folder as Spotlight finds them. The screen

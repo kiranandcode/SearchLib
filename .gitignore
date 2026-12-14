@@ -6,3 +6,4 @@ video/*.mov
 video/*.mp4
 video/seg/
 video/list.txt
+video/still/

@@ -30,7 +30,7 @@ PLIST
 codesign --force --sign - $APP
 echo "built $APP"
 
-# `app/build.sh install`: copy to ~/Applications and start at login (⌥Space).
+# `app/build.sh install`: copy to ~/Applications and start at login (⌘Space; turn off Spotlight's ⌘Space in System Settings › Keyboard › Keyboard Shortcuts › Spotlight).
 if [[ "${1:-}" == install ]]; then
   pkill -x SearchLib 2>/dev/null || true
   rm -rf ~/Applications/SearchLib.app; mkdir -p ~/Applications
