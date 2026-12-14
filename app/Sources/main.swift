@@ -107,50 +107,88 @@ final class Panel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
 
+final class Flipped: NSView { override var isFlipped: Bool { true } }
+
+enum Skin { case spotlight, windows }
+
+/// Where a panel's screen comes from: the verified engine, or (in the demo)
+/// the usual approach of re-ranking from scratch.
+protocol Brain: AnyObject {
+    func setIndex(_ items: [Item], k: Int) -> [Int]
+    func type(_ q: String) -> [Int]
+    func reset() -> [Int]
+}
+
+final class Verified: Brain {
+    func setIndex(_ items: [Item], k: Int) -> [Int] { Engine.setIndex(items, k: k) }
+    func type(_ q: String) -> [Int] { Engine.type(q) }
+    func reset() -> [Int] { Engine.reset() }
+}
+
 final class Launcher: NSObject, NSTextFieldDelegate {
     let k = 8
-    let catalog = Catalog()
+    let catalog: Catalog
+    let brain: Brain
     let panel: Panel
+    let glass: NSView
+    let content = Flipped()
     let field = NSTextField()
-    let rows = NSStackView()
+    let lens = NSImageView()
+    var skin: Skin = .spotlight { didSet { restyle() } }
     var screen: [Int] = []
     var selected: Int? = nil   // item id, kept across updates
+    var wanted: Int? = nil     // demo: the item the user is going for
     let appQuery = NSMetadataQuery()
     var fileQuery: NSMetadataQuery? = nil
+    var searchFiles = true
+    var width: CGFloat = 680
+    let fieldH: CGFloat = 60, rowH: CGFloat = 46
 
-    override init() {
-        panel = Panel(contentRect: NSRect(x: 0, y: 0, width: 640, height: 60 + 8 * 34),
-                      styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel],
-                      backing: .buffered, defer: false)
+    init(catalog: Catalog = Catalog(), brain: Brain = Verified(), gather: Bool = true) {
+        self.catalog = catalog; self.brain = brain
+        panel = Panel(contentRect: NSRect(x: 0, y: 0, width: 680, height: 60),
+                      styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        if #available(macOS 26.0, *) {
+            let g = NSGlassEffectView(); g.cornerRadius = 28; glass = g
+        } else {
+            let v = NSVisualEffectView(); v.material = .hudWindow; v.state = .active
+            v.blendingMode = .behindWindow; v.wantsLayer = true
+            v.layer?.cornerRadius = 28; v.layer?.masksToBounds = true; glass = v
+        }
         super.init()
-        panel.titleVisibility = .hidden
-        panel.titlebarAppearsTransparent = true
+        panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = true
+        panel.level = .floating; panel.hidesOnDeactivate = false
         panel.isMovableByWindowBackground = true
-        panel.level = .floating
-        panel.hidesOnDeactivate = false
-        let v = NSVisualEffectView(); v.material = .popover; v.state = .active
-        panel.contentView = v
-        field.font = .systemFont(ofSize: 24, weight: .light)
+        panel.contentView = glass
+        if #available(macOS 26.0, *), let g = glass as? NSGlassEffectView { g.contentView = content }
+        else { glass.addSubview(content) }
+        content.autoresizingMask = [.width, .height]
+        lens.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 21, weight: .medium))
+        lens.contentTintColor = .secondaryLabelColor
+        field.font = .systemFont(ofSize: 26, weight: .regular)
         field.isBordered = false; field.drawsBackground = false; field.focusRingType = .none
-        field.placeholderString = "Search"
         field.delegate = self
-        rows.orientation = .vertical; rows.alignment = .leading; rows.spacing = 2
-        for sub in [field, rows] { sub.translatesAutoresizingMaskIntoConstraints = false; v.addSubview(sub) }
-        NSLayoutConstraint.activate([
-            field.topAnchor.constraint(equalTo: v.topAnchor, constant: 14),
-            field.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 18),
-            field.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -18),
-            rows.topAnchor.constraint(equalTo: field.bottomAnchor, constant: 10),
-            rows.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 12),
-            rows.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -12),
-        ])
-        startAppQuery()
+        content.addSubview(lens); content.addSubview(field)
+        restyle()
+        if gather { startAppQuery() }
+    }
+
+    func restyle() {
+        let windows = skin == .windows
+        field.placeholderString = windows ? "Search for apps, settings, and documents" : "Spotlight Search"
+        if #available(macOS 26.0, *), let g = glass as? NSGlassEffectView {
+            g.cornerRadius = windows ? 8 : 28
+        }
+        field.font = windows ? .systemFont(ofSize: 15) : .systemFont(ofSize: 26)
+        draw()
     }
 
     // Spotlight: every application bundle, with its use metadata.
     func startAppQuery() {
-        appQuery.predicate = NSPredicate(fromMetadataQueryString: "kMDItemContentType == \"com.apple.application-bundle\"")
+        appQuery.predicate = NSPredicate(format: "kMDItemContentType == 'com.apple.application-bundle'")
         appQuery.searchScopes = [NSMetadataQueryLocalComputerScope]
+        appQuery.valueListAttributes = []
         NotificationCenter.default.addObserver(self, selector: #selector(appsChanged),
             name: .NSMetadataQueryDidFinishGathering, object: appQuery)
         NotificationCenter.default.addObserver(self, selector: #selector(appsChanged),
@@ -158,33 +196,40 @@ final class Launcher: NSObject, NSTextFieldDelegate {
         appQuery.start()
     }
 
-    @objc func appsChanged() {
-        appQuery.disableUpdates(); defer { appQuery.enableUpdates() }
-        var scored: [(Double, Item)] = []
-        for case let r as NSMetadataItem in appQuery.results {
-            guard let path = r.value(forAttribute: NSMetadataItemPathKey) as? String,
-                  let name = r.value(forAttribute: NSMetadataItemDisplayNameKey) as? String else { continue }
-            scored.append((frecency(r), catalog.item(path: path, name: name, isApp: true)))
-        }
-        catalog.apps = scored.sorted { $0.0 > $1.0 }.map { $0.1 }
-        show(Engine.setIndex(catalog.index, k: k))       // late results: step_late_results
+    /// Apps a person launches: those in the Applications folders, not helpers
+    /// buried in /System/Library or inside other bundles.
+    static func userFacing(_ path: String) -> Bool {
+        let roots = ["/Applications/", "/System/Applications/", NSHomeDirectory() + "/Applications/"]
+        guard let root = roots.first(where: { path.hasPrefix($0) }) else { return false }
+        return !path.dropFirst(root.count).dropLast(4).contains(".app/")
     }
 
-    // Files: a live Spotlight query per typed query; its results arrive late.
+    @objc func appsChanged() {
+        appQuery.disableUpdates(); defer { appQuery.enableUpdates() }
+        var scored: [(Item, Double)] = []
+        for case let r as NSMetadataItem in appQuery.results {
+            guard let path = r.value(forAttribute: NSMetadataItemPathKey) as? String,
+                  let name = r.value(forAttribute: NSMetadataItemDisplayNameKey) as? String,
+                  Launcher.userFacing(path) else { continue }
+            scored.append((catalog.item(path: path, name: name, isApp: true), frecency(r)))
+        }
+        var seen = Set<Int>()
+        catalog.apps = scored.sorted { $0.1 > $1.1 }.map(\.0).filter { seen.insert($0.id).inserted }
+        show(brain.setIndex(catalog.index, k: k))         // Engine.late_results
+    }
+
+    // Files from the home folder, for the current query, as Spotlight finds them.
     func startFileQuery(_ q: String) {
         fileQuery?.stop(); fileQuery = nil
         catalog.files = []
-        guard q.count >= 2 else { return }
+        guard searchFiles, q.count >= 2 else { return }
         let fq = NSMetadataQuery()
-        fq.predicate = subsequencePredicate(q.lowercased())
+        fq.predicate = subsequencePredicate(q)
         fq.searchScopes = [NSMetadataQueryUserHomeScope]
-        NotificationCenter.default.addObserver(self, selector: #selector(filesChanged(_:)),
-            name: .NSMetadataQueryDidUpdate, object: fq)
-        NotificationCenter.default.addObserver(self, selector: #selector(filesChanged(_:)),
-            name: .NSMetadataQueryDidFinishGathering, object: fq)
-        // Results as they are gathered, not only once gathering finishes.
-        NotificationCenter.default.addObserver(self, selector: #selector(filesChanged(_:)),
-            name: .NSMetadataQueryGatheringProgress, object: fq)
+        for n in [NSNotification.Name.NSMetadataQueryDidFinishGathering, .NSMetadataQueryDidUpdate,
+                  .NSMetadataQueryGatheringProgress] {
+            NotificationCenter.default.addObserver(self, selector: #selector(filesChanged(_:)), name: n, object: fq)
+        }
         fileQuery = fq
         fq.start()
     }
@@ -193,19 +238,21 @@ final class Launcher: NSObject, NSTextFieldDelegate {
         guard let fq = n.object as? NSMetadataQuery, fq === fileQuery else { return }
         fq.disableUpdates(); defer { fq.enableUpdates() }
         var out: [Item] = []
-        for case let r as NSMetadataItem in fq.results.prefix(200) {
-            guard let path = r.value(forAttribute: NSMetadataItemPathKey) as? String,
-                  let name = r.value(forAttribute: NSMetadataItemDisplayNameKey) as? String else { continue }
+        for i in 0..<min(fq.resultCount, 200) {
+            guard let r = fq.result(at: i) as? NSMetadataItem,
+                  let path = r.value(forAttribute: NSMetadataItemPathKey) as? String,
+                  let name = r.value(forAttribute: NSMetadataItemDisplayNameKey) as? String,
+                  !path.hasSuffix(".app") else { continue }
             out.append(catalog.item(path: path, name: name, isApp: false))
         }
         catalog.files = out
-        show(Engine.setIndex(catalog.index, k: k))       // step_late_results
+        show(brain.setIndex(catalog.index, k: k))         // Engine.late_results
     }
 
-    // Every edit runs the verified step synchronously (engine_correct).
+    // Every edit runs the verified step synchronously (Engine.type_correct).
     func controlTextDidChange(_ obj: Notification) {
         let q = field.stringValue
-        show(Engine.type(q))
+        show(brain.type(q))
         startFileQuery(q)
     }
 
@@ -226,41 +273,175 @@ final class Launcher: NSObject, NSTextFieldDelegate {
         draw()
     }
 
+    /// The demo's re-ranking mockup highlights the top row, as launchers do.
+    var selectTopRow = false
+
     func show(_ ids: [Int]) {
         screen = ids
-        if selected == nil || !ids.contains(selected!) { selected = ids.first }
+        if selectTopRow || selected == nil || !ids.contains(selected!) { selected = ids.first }
         draw()
     }
 
+    /// The panel grows downward from a fixed top edge, like Spotlight.
+    var top: CGFloat? = nil
+
     func draw() {
-        rows.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        for id in screen {
-            guard let it = catalog.byId[id] else { continue }
-            let row = NSStackView(); row.orientation = .horizontal; row.spacing = 10
-            row.edgeInsets = NSEdgeInsets(top: 4, left: 8, bottom: 4, right: 8)
-            let icon = NSImageView(image: NSWorkspace.shared.icon(forFile: it.path))
-            icon.widthAnchor.constraint(equalToConstant: 24).isActive = true
-            icon.heightAnchor.constraint(equalToConstant: 24).isActive = true
-            let label = NSTextField(labelWithString: it.name)
-            label.font = .systemFont(ofSize: 15)
-            let kind = NSTextField(labelWithString: it.isApp ? "" : (it.path as NSString).deletingLastPathComponent
-                .replacingOccurrences(of: NSHomeDirectory(), with: "~"))
-            kind.font = .systemFont(ofSize: 11); kind.textColor = .secondaryLabelColor
-            kind.lineBreakMode = .byTruncatingMiddle
-            [icon, label, kind].forEach(row.addArrangedSubview)
-            row.wantsLayer = true
-            row.layer?.cornerRadius = 6
-            row.layer?.backgroundColor = id == selected ? NSColor.selectedContentBackgroundColor.withAlphaComponent(0.35).cgColor : nil
-            row.addGestureRecognizer(RowClick(id: id, target: self, action: #selector(clicked(_:))))
-            rows.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: rows.widthAnchor).isActive = true
+        content.subviews.filter { $0 !== field && $0 !== lens }.forEach { $0.removeFromSuperview() }
+        if skin == .windows { drawWindows(); return }
+        content.layer?.backgroundColor = nil; content.layer?.borderWidth = 0; content.layer?.cornerRadius = 0
+        lens.contentTintColor = .secondaryLabelColor
+        let windows = false
+        let items = screen.compactMap { catalog.byId[$0] }
+        let headerH: CGFloat = windows && !items.isEmpty ? 30 : 0
+        let h = items.isEmpty ? fieldH : fieldH + 14 + headerH + CGFloat(items.count) * rowH
+        var f = panel.frame
+        let t = top ?? f.maxY
+        f.size = NSSize(width: width, height: h); f.origin.y = t - h
+        panel.setFrame(f, display: true)
+        content.frame = NSRect(x: 0, y: 0, width: width, height: h)
+        lens.frame = NSRect(x: 22, y: (fieldH - 26) / 2, width: 26, height: 26)
+        let fh: CGFloat = windows ? 24 : 34
+        field.frame = NSRect(x: 58, y: (fieldH - fh) / 2, width: width - 80, height: fh)
+        guard !items.isEmpty else { return }
+        let line = NSView(frame: NSRect(x: 0, y: fieldH, width: width, height: 1))
+        line.wantsLayer = true; line.layer?.backgroundColor = NSColor.separatorColor.cgColor
+        content.addSubview(line)
+        if windows {
+            let hd = NSTextField(labelWithString: "Best match")
+            hd.font = .systemFont(ofSize: 13, weight: .semibold); hd.textColor = .secondaryLabelColor
+            hd.frame = NSRect(x: 22, y: fieldH + 10, width: 200, height: 18)
+            content.addSubview(hd)
+        }
+        for (i, it) in items.enumerated() {
+            let r = Flipped(frame: NSRect(x: 10, y: fieldH + 7 + headerH + CGFloat(i) * rowH, width: width - 20, height: rowH - 2))
+            r.wantsLayer = true
+            r.layer?.cornerRadius = windows ? 6 : 12
+            let sel = it.id == selected
+            if sel { r.layer?.backgroundColor = (windows ? NSColor.white.withAlphaComponent(0.12) : NSColor.controlAccentColor).cgColor }
+            if it.id == wanted {
+                r.layer?.borderWidth = 3
+                r.layer?.borderColor = NSColor.systemYellow.cgColor
+            }
+            let icon = NSImageView(image: NSWorkspace.shared.icon(forFile: it.isApp || FileManager.default.fileExists(atPath: it.path) ? it.path : "/System/Library/CoreServices/Finder.app"))
+            if !FileManager.default.fileExists(atPath: it.path) {
+                icon.image = NSWorkspace.shared.icon(for: .pdf)
+            }
+            icon.frame = NSRect(x: 10, y: 6, width: 32, height: 32)
+            let name = NSTextField(labelWithString: it.name)
+            name.font = .systemFont(ofSize: 15, weight: .medium)
+            name.textColor = sel && !windows ? .white : .labelColor
+            name.frame = NSRect(x: 52, y: 4, width: width - 100, height: 20)
+            let sub = NSTextField(labelWithString: it.isApp ? "Application" :
+                (it.path as NSString).deletingLastPathComponent.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+            sub.font = .systemFont(ofSize: 11.5)
+            sub.textColor = sel && !windows ? NSColor.white.withAlphaComponent(0.8) : .secondaryLabelColor
+            sub.lineBreakMode = .byTruncatingMiddle
+            sub.frame = NSRect(x: 52, y: 24, width: width - 100, height: 16)
+            [icon, name, sub].forEach(r.addSubview)
+            r.addGestureRecognizer(RowClick(id: it.id, target: self, action: #selector(clicked(_:))))
+            content.addSubview(r)
+        }
+    }
+
+    /// A Windows 11 search flyout: search box, filter tabs, results on the
+    /// left, a preview of the highlighted result on the right.
+    func drawWindows() {
+        func rgb(_ v: CGFloat, _ a: CGFloat = 1) -> NSColor { NSColor(white: v / 255, alpha: a) }
+        func box(_ r: NSRect, _ c: NSColor, _ radius: CGFloat = 0, in parent: NSView? = nil) -> NSView {
+            let v = Flipped(frame: r); v.wantsLayer = true
+            v.layer?.backgroundColor = c.cgColor; v.layer?.cornerRadius = radius
+            (parent ?? content).addSubview(v); return v
+        }
+        func text(_ s: String, _ size: CGFloat, _ w: NSFont.Weight, _ c: NSColor, _ r: NSRect, in parent: NSView? = nil) {
+            let l = NSTextField(labelWithString: s); l.font = .systemFont(ofSize: size, weight: w)
+            l.textColor = c; l.frame = r; l.lineBreakMode = .byTruncatingTail
+            (parent ?? content).addSubview(l)
+        }
+        let accent = NSColor(red: 0.30, green: 0.65, blue: 1.0, alpha: 1)
+        let h: CGFloat = 560
+        var f = panel.frame; let t = top ?? f.maxY
+        f.size = NSSize(width: width, height: h); f.origin.y = t - h
+        panel.setFrame(f, display: true)
+        content.frame = NSRect(x: 0, y: 0, width: width, height: h)
+        content.wantsLayer = true
+        content.layer?.backgroundColor = rgb(32).cgColor
+        content.layer?.cornerRadius = 8
+        content.layer?.borderWidth = 1; content.layer?.borderColor = rgb(60).cgColor
+        // search box
+        let sb = box(NSRect(x: 16, y: 16, width: width - 32, height: 38), rgb(44), 6)
+        sb.layer?.borderWidth = 1; sb.layer?.borderColor = rgb(58).cgColor
+        _ = box(NSRect(x: 16 + 6, y: 52, width: width - 44, height: 2), accent, 1)
+        content.addSubview(lens); content.addSubview(field)
+        lens.frame = NSRect(x: 28, y: 25, width: 20, height: 20)
+        lens.contentTintColor = rgb(200)
+        field.frame = NSRect(x: 56, y: 25, width: width - 90, height: 22)
+        field.font = .systemFont(ofSize: 15); field.placeholderString = "Search for apps, settings, and documents"
+        // tabs
+        var x: CGFloat = 22
+        for (i, tab) in ["All", "Apps", "Documents", "Web", "Settings", "Folders", "Photos"].enumerated() {
+            let w = (tab as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width
+            text(tab, 13, i == 0 ? .semibold : .regular, i == 0 ? .white : rgb(200), NSRect(x: x, y: 68, width: w + 12, height: 18))
+            if i == 0 { _ = box(NSRect(x: x + w / 2 - 8, y: 90, width: 16, height: 3), accent, 1.5) }
+            x += w + 22
+        }
+        _ = box(NSRect(x: 0, y: 98, width: width, height: 1), rgb(52))
+        let items = screen.compactMap { catalog.byId[$0] }
+        guard !items.isEmpty else { return }
+        // results column
+        let lw = width * 0.52
+        var y: CGFloat = 112
+        for (i, it) in items.enumerated() {
+            if i == 0 { text("Best match", 13, .semibold, .white, NSRect(x: 20, y: y, width: 200, height: 18)); y += 26 }
+            if i == 1 { text(it.isApp ? "Apps" : "Documents", 13, .semibold, .white, NSRect(x: 20, y: y, width: 200, height: 18)); y += 26 }
+            let big = i == 0, rh: CGFloat = big ? 60 : 38
+            let sel = it.id == selected
+            let r = box(NSRect(x: 10, y: y, width: lw - 16, height: rh - 2), sel ? rgb(61) : .clear, 4)
+            if sel { _ = box(NSRect(x: 0, y: rh / 2 - 9, width: 3, height: 18), accent, 1.5, in: r) }
+            if it.id == wanted { r.layer?.borderWidth = 3; r.layer?.borderColor = NSColor.systemYellow.cgColor }
+            let isz: CGFloat = big ? 36 : 22
+            let icon = NSImageView(image: FileManager.default.fileExists(atPath: it.path)
+                ? NSWorkspace.shared.icon(forFile: it.path) : NSWorkspace.shared.icon(for: .pdf))
+            icon.frame = NSRect(x: 12, y: (rh - isz) / 2 - 1, width: isz, height: isz); r.addSubview(icon)
+            text(it.name, 14, .regular, .white, NSRect(x: 22 + isz, y: big ? 12 : 9, width: lw - 90, height: 18), in: r)
+            if big { text(it.isApp ? "App" : "Document", 12, .regular, rgb(190), NSRect(x: 22 + isz, y: 31, width: 200, height: 16), in: r) }
+            else { text("›", 16, .regular, rgb(190), NSRect(x: lw - 44, y: 7, width: 14, height: 20), in: r) }
+            r.addGestureRecognizer(RowClick(id: it.id, target: self, action: #selector(clicked(_:))))
+            y += rh
+            if y > h - 50 { break }
+        }
+        // preview of the highlighted result
+        guard let it = selected.flatMap({ catalog.byId[$0] }) else { return }
+        let pv = box(NSRect(x: lw + 4, y: 112, width: width - lw - 20, height: h - 128), rgb(43), 8)
+        let pw = pv.frame.width
+        let icon = NSImageView(image: FileManager.default.fileExists(atPath: it.path)
+            ? NSWorkspace.shared.icon(forFile: it.path) : NSWorkspace.shared.icon(for: .pdf))
+        icon.frame = NSRect(x: pw / 2 - 32, y: 30, width: 64, height: 64); pv.addSubview(icon)
+        let name = NSTextField(labelWithString: it.name); name.font = .systemFont(ofSize: 18, weight: .semibold)
+        name.textColor = .white; name.alignment = .center; name.frame = NSRect(x: 10, y: 104, width: pw - 20, height: 24)
+        name.lineBreakMode = .byTruncatingTail; pv.addSubview(name)
+        let kind = NSTextField(labelWithString: it.isApp ? "App" : "Document"); kind.font = .systemFont(ofSize: 12)
+        kind.textColor = rgb(190); kind.alignment = .center; kind.frame = NSRect(x: 10, y: 130, width: pw - 20, height: 16)
+        pv.addSubview(kind)
+        _ = box(NSRect(x: 16, y: 162, width: pw - 32, height: 1), rgb(60), in: pv)
+        let acts: [(String, String)] = it.isApp
+            ? [("arrow.up.forward.app", "Open"), ("shield.lefthalf.filled", "Run as administrator"),
+               ("folder", "Open file location"), ("pin", "Pin to Start"), ("pin", "Pin to taskbar"), ("trash", "Uninstall")]
+            : [("arrow.up.forward.app", "Open"), ("folder", "Open file location"), ("doc.on.doc", "Copy path")]
+        for (i, (sym, a)) in acts.enumerated() {
+            let iv = NSImageView(image: NSImage(systemSymbolName: sym, accessibilityDescription: nil)!)
+            iv.contentTintColor = accent; iv.frame = NSRect(x: 22, y: 178 + CGFloat(i) * 34, width: 16, height: 16)
+            pv.addSubview(iv)
+            text(a, 13, .regular, .white, NSRect(x: 48, y: 177 + CGFloat(i) * 34, width: pw - 60, height: 18), in: pv)
         }
     }
 
     @objc func clicked(_ g: RowClick) { selected = g.id; open() }
 
+    var onOpen: ((Item) -> Void)? = nil
+
     func open() {
         guard let id = selected, let it = catalog.byId[id] else { return }
+        if let onOpen { onOpen(it); return }
         NSWorkspace.shared.open(URL(fileURLWithPath: it.path))
         hide()
     }
@@ -270,8 +451,11 @@ final class Launcher: NSObject, NSTextFieldDelegate {
     func present() {
         field.stringValue = ""
         selected = nil
-        show(Engine.reset())                              // reset_correct: the recents
-        panel.center()
+        if let s = NSScreen.main?.visibleFrame {
+            top = s.maxY - s.height * 0.2
+            panel.setFrameOrigin(NSPoint(x: s.midX - width / 2, y: top! - fieldH))
+        }
+        show(brain.reset())                               // reset_correct: the recents
         panel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         panel.makeFirstResponder(field)
@@ -296,7 +480,7 @@ func registerHotKey() {
                         GetApplicationEventTarget(), 0, &ref)
 }
 
-// MARK: - Benchmark mode: `StableSearch --bench`
+// MARK: - Benchmark mode: `SearchLib --bench`
 
 func bench() {
     let cat = Catalog()
@@ -379,7 +563,7 @@ func bench() {
     }
 }
 
-// MARK: - Snapshot mode: `StableSearch --snapshot DIR q1 q2 ...`
+// MARK: - Snapshot mode: `SearchLib --snapshot DIR q1 q2 ...`
 // Opens the panel, types each query in turn (as keystrokes would) and writes
 // DIR/0.png, DIR/1.png, ... : the screen before typing, then after each query.
 // Add --apps-only to leave files out (for pictures you will share).
@@ -403,6 +587,225 @@ func snapshot(_ dir: String, _ queries: [String]) {
     }
 }
 
+// MARK: - Demo mode: `SearchLib --demo OUT.mov`
+// Two panels side by side get the same keystrokes. The left one re-ranks
+// from scratch on every keystroke and every update, as launchers usually do
+// (a mockup, not Apple's or Microsoft's code). The right one is SearchLib.
+// The app films the screen while it plays and prints when each scene starts.
+
+final class Rerank: Brain {
+    var index: [Item] = [], query = "", k = 8
+    func matches(_ q: String, _ key: String) -> Bool {
+        var it = key.makeIterator()
+        return q.allSatisfy { c in while let d = it.next() { if d == c { return true } }; return false }
+    }
+    func rank(_ q: String) -> [Int] {
+        let q = Catalog.key(q)
+        if q.isEmpty { return index.prefix(k).map(\.id) }
+        let m = index.filter { matches(q, $0.key) }
+        // newly found documents first ("top hits"), then prefix, word start, rest; A to Z
+        func group(_ x: Item) -> Int {
+            !x.isApp ? 0 : x.key.hasPrefix(q) ? 1 : x.key.contains(" " + q) ? 2 : 3
+        }
+        return m.sorted { (group($0), $0.key) < (group($1), $1.key) }.prefix(k).map(\.id)
+    }
+    func setIndex(_ items: [Item], k: Int) -> [Int] { index = items; self.k = k; return rank(query) }
+    func type(_ q: String) -> [Int] { query = q; return rank(q) }
+    func reset() -> [Int] { query = ""; return rank("") }
+}
+
+final class Backdrop: NSView {
+    override func draw(_ r: NSRect) {
+        let g = NSGradient(colors: [NSColor(red: 0.16, green: 0.20, blue: 0.45, alpha: 1),
+                                    NSColor(red: 0.45, green: 0.22, blue: 0.55, alpha: 1),
+                                    NSColor(red: 0.95, green: 0.55, blue: 0.45, alpha: 1)])!
+        g.draw(in: bounds, angle: -35)
+        for (x, y, rad, c) in [(0.2, 0.3, 0.35, NSColor.systemTeal), (0.8, 0.75, 0.3, NSColor.systemPink),
+                               (0.55, 0.15, 0.25, NSColor.systemOrange)] {
+            let ctr = NSPoint(x: bounds.width * x, y: bounds.height * y), rr = bounds.width * rad
+            NSGradient(starting: c.withAlphaComponent(0.55), ending: c.withAlphaComponent(0))!
+                .draw(fromCenter: ctr, radius: 0, toCenter: ctr, radius: rr, options: [])
+        }
+    }
+}
+
+func label(_ s: String, _ size: CGFloat, _ weight: NSFont.Weight = .semibold) -> NSTextField {
+    let l = NSTextField(labelWithString: s)
+    l.font = .systemFont(ofSize: size, weight: weight); l.textColor = .white
+    l.alignment = .center
+    l.shadow = { let sh = NSShadow(); sh.shadowBlurRadius = 8; sh.shadowColor = .black.withAlphaComponent(0.35); return sh }()
+    return l
+}
+
+final class Demo {
+    let catalog = Catalog()
+    let left: Launcher, right: Launcher
+    let back: NSWindow
+    let title = label("", 34), subtitle = label("", 18, .regular)
+    let leftTag = label("", 17), rightTag = label("SearchLib", 17)
+    let keys = label("", 30, .medium)
+    let leftVerdict = label("", 17), rightVerdict = label("", 17)
+    var steps: [(Double, () -> Void)] = []
+    let start = Date()
+    var recorder: Process? = nil
+    let out: String
+
+    init(out: String) {
+        self.out = out
+        left = Launcher(catalog: catalog, brain: Rerank(), gather: false)
+        left.selectTopRow = true
+        right = Launcher(catalog: catalog, brain: Verified(), gather: true)
+        let scr = NSScreen.main!.frame
+        back = NSWindow(contentRect: scr, styleMask: .borderless, backing: .buffered, defer: false)
+        back.level = .screenSaver
+        let v = Backdrop(frame: NSRect(origin: .zero, size: scr.size))
+        back.contentView = v
+        for l in [title, subtitle, leftTag, rightTag, keys, leftVerdict, rightVerdict] { v.addSubview(l) }
+        keys.frame = NSRect(x: 0, y: 50, width: scr.width, height: 40)
+        for p in [left, right] {
+            p.searchFiles = false
+            p.panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
+            p.onOpen = { [weak self] it in self?.opened(p, it) }
+        }
+        layout(windows: false)
+    }
+
+    func layout(windows: Bool) {
+        let scr = NSScreen.main!.frame
+        let lw: CGFloat = windows ? 760 : 620, rw: CGFloat = 620, gap: CGFloat = windows ? 40 : 70
+        let x0 = scr.midX - (lw + gap + rw) / 2, lx = x0, rx = x0 + lw + gap
+        let top = scr.height - 150
+        leftTag.frame = NSRect(x: lx, y: top + 14, width: lw, height: 24)
+        rightTag.frame = NSRect(x: rx, y: top + 14, width: rw, height: 24)
+        leftVerdict.frame = NSRect(x: lx, y: 110, width: lw, height: 24)
+        rightVerdict.frame = NSRect(x: rx, y: 110, width: rw, height: 24)
+        for (p, x, w) in [(left, lx, lw), (right, rx, rw)] {
+            p.width = w; p.top = top
+            p.panel.setFrameOrigin(NSPoint(x: x, y: top - p.fieldH))
+        }
+    }
+
+    func opened(_ p: Launcher, _ it: Item) {
+        let ok = it.id == p.wanted
+        let v = p === left ? leftVerdict : rightVerdict
+        v.stringValue = ok ? "Opened \(it.name)  ✓" : "Opened \(it.name)  ✗  wanted \(p.wanted.flatMap { catalog.byId[$0]?.name } ?? "")"
+        v.textColor = ok ? NSColor(red: 0.6, green: 1, blue: 0.65, alpha: 1) : NSColor(red: 1, green: 0.6, blue: 0.6, alpha: 1)
+    }
+
+    func at(_ dt: Double, _ f: @escaping () -> Void) { steps.append((dt, f)) }
+
+    func scene(_ name: String, _ t: String, _ sub: String, skin: Skin = .spotlight) {
+        at(0.1) { [self] in
+            print(String(format: "SCENE %.2f %@", Date().timeIntervalSince(start), name)); fflush(stdout)
+            keys.stringValue = ""
+            leftVerdict.stringValue = ""; rightVerdict.stringValue = ""
+            left.skin = skin
+            layout(windows: skin == .windows)
+            leftTag.stringValue = skin == .windows ? "Windows Search" : "Spotlight"
+            for p in [left, right] {
+                p.wanted = nil; p.field.stringValue = ""; p.selected = nil
+                _ = p.brain.setIndex(catalog.apps, k: p.k); p.show(p.brain.reset())
+            }
+        }
+        at(1.6) {}
+    }
+
+    func type(_ q: String, shown: String, _ pause: Double = 0.45) {
+        at(pause) { [self] in
+            keys.stringValue = shown
+            for p in [left, right] { p.field.stringValue = q; p.show(p.brain.type(q)) }
+        }
+    }
+
+    func late(_ names: [String], _ pause: Double = 0.9) {
+        at(pause) { [self] in
+            catalog.files = names.map { catalog.item(path: "/SearchLib Demo/\($0)", name: $0, isApp: false) }
+            for p in [left, right] { p.show(p.brain.setIndex(catalog.index, k: p.k)) }
+        }
+    }
+
+    func want(_ pick: @escaping (Launcher) -> Int?) {
+        at(0.05) { [self] in for p in [left, right] { p.wanted = pick(p); p.draw() } }
+    }
+
+    func enter(_ pause: Double = 0.25) {
+        at(pause) { [self] in keys.stringValue += "  ⏎"; for p in [left, right] { p.open() } }
+    }
+
+    func build() {
+        let recents = Array(catalog.apps.prefix(8))
+        let probe = Rerank(); _ = probe.setIndex(catalog.apps, k: 8)
+        // An item on the recents screen whose first letter pushes it off a re-ranked screen.
+        let target = recents.dropFirst().first { !probe.type(String($0.key.prefix(1))).contains($0.id) }
+            ?? recents[min(2, recents.count - 1)]
+        let letter = String(target.key.prefix(1))
+
+        scene("vanish", "You see the app you want. You type its first letter.",
+              "\(target.name) is on screen before you type")
+        want { _ in target.id }
+        at(1.5) {}
+        type(letter, shown: letter)
+        at(3.0) {}
+
+        let safari = catalog.apps.first { $0.key == "safari" }
+        let q = safari != nil ? "sa" : String(recents[0].key.prefix(2))
+        scene("late", "You type, see the top hit, press Enter.", "")
+        type(String(q.prefix(1)), shown: String(q.prefix(1)))
+        type(q, shown: "\(q.prefix(1)) \(q.dropFirst().prefix(1))")
+        want { p in p.screen.first }
+        at(1.2) {}
+        late(["\(q.capitalized)ndbox notes.md", "\(q.capitalized)les forecast.numbers", "\(q.capitalized)lary 2026.pdf"])
+        enter(0.35)
+        at(3.0) {}
+
+        // The top recent, and a letter in it that is not its first.
+        let head = recents[0]
+        let inner = head.key.dropFirst().first { c in
+            c.isLetter && probe.type(String(c)).first != head.id
+        }.map(String.init) ?? String(head.key.prefix(1))
+        scene("pinned", "", "")
+        want { _ in head.id }
+        at(1.2) {}
+        type(inner, shown: inner)
+        enter(1.0)
+        at(3.0) {}
+
+        scene("windows-vanish", "", "", skin: .windows)
+        want { _ in target.id }
+        at(1.2) {}
+        type(letter, shown: letter)
+        at(3.0) {}
+
+        scene("windows-late", "", "", skin: .windows)
+        type(String(q.prefix(1)), shown: String(q.prefix(1)))
+        type(q, shown: "\(q.prefix(1)) \(q.dropFirst().prefix(1))")
+        want { p in p.screen.first }
+        at(1.2) {}
+        late(["\(q.capitalized)ndbox notes.md", "\(q.capitalized)les forecast.numbers", "\(q.capitalized)lary 2026.pdf"])
+        enter(0.35)
+        at(3.0) {}
+        at(0.1) { [self] in print(String(format: "END %.2f", Date().timeIntervalSince(start))); fflush(stdout) }
+    }
+
+    func run() {
+        NSCursor.hide()
+        CGWarpMouseCursorPosition(CGPoint(x: NSScreen.main!.frame.width - 2, y: 2))   // cropped out
+        back.orderFrontRegardless()
+        left.panel.orderFrontRegardless(); right.panel.orderFrontRegardless()
+        RunLoop.main.run(until: Date().addingTimeInterval(2.0))     // apps gather
+        build()
+        let rec = Process()
+        rec.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        rec.arguments = ["-v", "-x", "-k", out]
+        try? rec.run(); recorder = rec
+        RunLoop.main.run(until: Date().addingTimeInterval(1.0))
+        print(String(format: "REC %.2f", Date().timeIntervalSince(start))); fflush(stdout)
+        for (dt, f) in steps { RunLoop.main.run(until: Date().addingTimeInterval(dt)); f() }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        rec.interrupt(); rec.waitUntilExit()
+    }
+}
+
 // MARK: - Main
 
 sl_init()
@@ -412,6 +815,10 @@ if CommandLine.arguments.contains("--bench") {
 }
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
+if let i = CommandLine.arguments.firstIndex(of: "--demo") {
+    Demo(out: CommandLine.arguments[i + 1]).run()
+    exit(0)
+}
 launcher = Launcher()
 if let i = CommandLine.arguments.firstIndex(of: "--snapshot") {
     let rest = Array(CommandLine.arguments[(i + 1)...]).filter { $0 != "--apps-only" }

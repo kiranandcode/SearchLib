@@ -2,3 +2,7 @@
 app/build/
 __pycache__/
 .DS_Store
+video/*.mov
+video/*.mp4
+video/seg/
+video/list.txt
