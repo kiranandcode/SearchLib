@@ -179,6 +179,7 @@ final class Launcher: NSObject, NSTextFieldDelegate {
         super.init()
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = true
         panel.level = .floating; panel.hidesOnDeactivate = false
+        panel.animationBehavior = .none
         panel.isMovableByWindowBackground = true
         panel.contentView = glass
         if #available(macOS 26.0, *), let g = glass as? NSGlassEffectView { g.contentView = content }
@@ -486,7 +487,9 @@ final class Launcher: NSObject, NSTextFieldDelegate {
 
     func toggle() { panel.isVisible ? hide() : present() }
 
-    func present() {
+    /// Lay out the empty-query screen ahead of time, so the hotkey only has
+    /// to order the panel in.
+    func prepare() {
         field.stringValue = ""
         selected = nil
         if let s = NSScreen.main?.visibleFrame {
@@ -495,12 +498,20 @@ final class Launcher: NSObject, NSTextFieldDelegate {
         }
         drawn = nil
         show(brain.reset())                               // reset_correct: the recents
+    }
+
+    func present() {
+        if !field.stringValue.isEmpty || NSScreen.main?.visibleFrame.midX != panel.frame.midX { prepare() }
+        // a non-activating panel takes keys without activating the app: no app-switch delay
         panel.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
         panel.makeFirstResponder(field)
     }
 
-    func hide() { fileTimer?.invalidate(); fileQuery?.stop(); fileQuery = nil; panel.orderOut(nil) }
+    func hide() {
+        fileTimer?.invalidate(); fileQuery?.stop(); fileQuery = nil
+        panel.orderOut(nil)
+        DispatchQueue.main.async { self.prepare() }
+    }
 }
 
 // MARK: - Hotkey: Command-Space (Spotlight's own shortcut is turned off)

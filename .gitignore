@@ -8,3 +8,5 @@ video/seg/
 video/list.txt
 video/still/
 video/theorem/
+social/*
+!social/social.py
