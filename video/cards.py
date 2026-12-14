@@ -35,7 +35,7 @@ def code(d, x, y, src, size=30, name=None):
     for i, l in enumerate(lines):
         cx = x
         for t, col in tokens(l):
-            if name and t == name: col = C["name"]
+            if name and t == name.split(".")[-1]: col = C["name"]
             d.text((cx, y + i * lh), t, font=f, fill=col)
             cx += f.getlength(t)
     return wmax
@@ -45,7 +45,8 @@ def centred(d, y, s, font, fill=INK):
     d.text(((W - font.getlength(s)) / 2, y), s, font=font, fill=fill)
 
 
-LEGEND = "q ⊑ q′ : q′ refines q        ⟦q⟧ : the items q matches        ≼ : is a prefix of"
+LEGEND = ["q ⊑ q′ : q′ refines q      ⟦q⟧ : the items q matches      ε : the empty query",
+          "step(screen, q′) : the next screen, top k      ≼ : is a prefix of      s ↾ A : s filtered to A"]
 
 
 def card(fname, name, math, lean, extra=None):
@@ -58,8 +59,8 @@ def card(fname, name, math, lean, extra=None):
     lines = lean.strip("\n").split("\n")
     wmax = max(f.getlength(l) for l in lines)
     code(d, (W - wmax) / 2, 560 if len(math) < 2 else 620, lean, 30, name)
-    if extra: centred(d, 900, extra, SERIF_I(34), GREY)
-    centred(d, 990, LEGEND, MATH(30), GREY)
+    if extra: centred(d, 870, extra, SERIF_I(34), GREY)
+    for i, l in enumerate(LEGEND): centred(d, 955 + i * 48, l, MATH(30), GREY)
     im.save(f"{OUT}/{fname}.png")
 
 
@@ -78,28 +79,31 @@ im.paste(lat, ((W - lat.width) // 2, (H - lat.height) // 2))
 im.save(f"{OUT}/1-lattice.png")
 
 card("2-antitone", "Matcher.antitone",
-     ["q ⊑ q′   ⟹   ⟦q′⟧ ⊆ ⟦q⟧", "⟦⊤⟧ = every item,    results ⊤ = recents"],
-     "antitone : Refines q q' → hits q' x = true → hits q x = true",
-     None)
+     ["q ⊑ q′   ⟹   ⟦q′⟧ ⊆ ⟦q⟧", "⟦ε⟧ = every item,    results k ε = first k of the index"],
+     "antitone : ∀ {q q' x}, Refines q q' → hits q' x = true → hits q x = true",
+     "the index is kept in frecency order, so the first k are the recents")
 
 card("3-no-vanishing", "step_no_vanishing",
-     ["x ∈ screen,   x ∈ ⟦q′⟧   ⟹   x ∈ step(screen, q′)"],
-     """theorem step_no_vanishing (hk : screen.length ≤ k) (hx : x ∈ screen)
+     ["|screen| ≤ k,   x ∈ screen,   x ∈ ⟦q′⟧   ⟹   x ∈ step(screen, q′)"],
+     """theorem step_no_vanishing (hk : screen.length ≤ k) {x : α} (hx : x ∈ screen)
     (hm : m.hits q' x = true) : x ∈ step m rank index k screen q'""")
 
 card("4-late-results", "step_late_results",
-     ["screen ⊆ ⟦q⟧   ⟹   screen  ≼  step(screen, q)", "for any new index"],
+     ["|screen| ≤ k,   screen ⊆ ⟦q′⟧   ⟹   screen  ≼  step(screen, q′)"],
      """theorem step_late_results (hk : screen.length ≤ k)
     (hall : ∀ x ∈ screen, m.hits q' x = true) :
-    screen <+: step m rank index k screen q'""")
+    screen <+: step m rank index k screen q'""",
+     "same query, any index, any ranker")
 
 card("5-head", "step_head",
-     ["screen = x :: rest,   x ∈ ⟦q′⟧   ⟹   head (step(screen, q′)) = x"],
-     """theorem step_head (hk : screen.length ≤ k) (hs : screen = x :: rest)
-    (hm : m.hits q' x = true) : (step m rank index k screen q').head? = some x""")
+     ["|screen| ≤ k,   screen = x :: rest,   x ∈ ⟦q′⟧", "⟹   head (step(screen, q′)) = x"],
+     """theorem step_head (hk : screen.length ≤ k) {x : α} {rest : List α}
+    (hs : screen = x :: rest) (hm : m.hits q' x = true) :
+    (step m rank index k screen q').head? = some x""")
 
 card("6-stable", "step_stable",
-     ["screen ↾ ⟦q′⟧   ≼   step(screen, q′)", "for every ranker, every edit"],
+     ["|screen| ≤ k   ⟹   screen ↾ ⟦q′⟧   ≼   step(screen, q′)"],
      """theorem step_stable (hk : screen.length ≤ k) :
-    screen.filter (m.hits q') <+: step m rank index k screen q'""")
+    screen.filter (m.hits q') <+: step m rank index k screen q'""",
+     "any edit, any index, any ranker")
 print("ok")
