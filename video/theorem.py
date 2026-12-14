@@ -32,8 +32,7 @@ P = {
            "Spotlight", "Music dropped", "a1", SPOT),
     "t2": ("step_late_results",
            [("|screen| ≤ k", "8 apps on screen, k = 8"),
-            ("screen ⊆ ⟦q′⟧", "q′ = sa, all 8 match sa"),
-            ("for any index", "3 documents arrive late")],
+            ("screen ⊆ ⟦q′⟧", "q′ = sa, all 8 match sa")],
            ("screen ≼ step(screen, q′)", "Safari keeps the top spot, the rest stay in order"),
            "Spotlight", "Salary 2026.pdf took the top spot", "a2", SPOT),
     "t3": ("step_head",
@@ -50,8 +49,7 @@ P = {
            "Windows", "Music dropped", "a4", WIN),
     "t5": ("step_late_results",
            [("|screen| ≤ k", "8 apps on screen, k = 8"),
-            ("screen ⊆ ⟦q′⟧", "q′ = sa, all 8 match sa"),
-            ("for any index", "3 documents arrive late")],
+            ("screen ⊆ ⟦q′⟧", "q′ = sa, all 8 match sa")],
            ("screen ≼ step(screen, q′)", "Safari keeps the top spot, the rest stay in order"),
            "Windows", "Salary 2026.pdf took the top spot", "a5", WIN),
 }
@@ -61,11 +59,15 @@ ROW = 118
 
 def draw(p, stage):
     name, hyps, (cg, ci), who, fail, still, box = P[p]
+    note = "for any index and any ranker:  3 documents arrive late" if "late" in name else None
     im = Image.new("RGBA", (1920, 1080), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
     d.rectangle((920, 0, 1920, 1080), fill="white")
     d.text((X0, 70), name, font=NAME, fill=BLUE)
     y = 150
+    if note:
+        d.text((X0, y), note, font=INST, fill=GREY)
+        y += 70
     for i, (g, inst) in enumerate(hyps):
         on = stage > i
         if on: d.rounded_rectangle((X0 - 18, y - 10, X1, y + ROW - 14), 14, fill=HL)

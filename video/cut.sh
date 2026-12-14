@@ -18,7 +18,7 @@ freeze 22.8 a3 pinned
 freeze 27.5 a4 win-vanish
 freeze 37.3 a5 win-late
 python3 theorem.py
-python3 segments.py
+python3 segments.py || exit 1
 card() {  # png seconds name
   ffmpeg -v error -y -loop 1 -t $2 -i cards/$1.png -vf "fps=30,fade=in:0:9,fade=out:st=$(echo "$2-0.3"|bc):d=0.3,format=yuv420p" -c:v libx264 -crf 18 seg/$3.mp4
 }
