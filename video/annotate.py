@@ -14,24 +14,22 @@ F = ImageFont.truetype("/System/Library/Fonts/SFNS.ttf", 40)
 SCENES = {
     "vanish": dict(
         box=None,
-        notes=[((509, 720), "Music was on screen and matches m.  Gone.", RED),
-               ((1410, 720), "Music stays", GREEN)]),
+        notes=[((509, 720), "Music dropped", RED), ((1410, 720), "Music kept", GREEN)]),
     "late": dict(
         box=(116, 166, 900, 222),
-        notes=[((509, 720), "Arrived late, took first place", RED),
-               ((1410, 720), "Safari keeps first place", GREEN)]),
+        notes=[((509, 720), "Salary 2026.pdf took the top spot", RED),
+               ((1410, 720), "Safari keeps the top spot", GREEN)]),
     "pinned": dict(
         box=(116, 166, 900, 222),
-        notes=[((509, 720), "Preview was first and matches r.  Gone.", RED),
-               ((1410, 720), "Preview stays first", GREEN)]),
+        notes=[((509, 720), "Rectangle took the top spot", RED),
+               ((1410, 720), "Preview keeps the top spot", GREEN)]),
     "win-vanish": dict(
         box=None,
-        notes=[((529, 735), "Music was on screen and matches m.  Gone.", RED),
-               ((1482, 720), "Music stays", GREEN)]),
+        notes=[((529, 840), "Music dropped", RED), ((1482, 840), "Music kept", GREEN)]),
     "win-late": dict(
         box=(46, 260, 540, 334),
-        notes=[((529, 735), "Arrived late, took Best match", RED),
-               ((1482, 720), "Safari keeps first place", GREEN)]),
+        notes=[((529, 840), "Salary 2026.pdf took the top spot", RED),
+               ((1482, 840), "Safari keeps the top spot", GREEN)]),
 }
 
 
