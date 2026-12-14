@@ -98,7 +98,7 @@ func subsequencePredicate(_ q: String) -> NSPredicate {
 // MARK: - Panel
 
 final class RowClick: NSClickGestureRecognizer {
-    let id: Int
+    var id: Int
     init(id: Int, target: AnyObject, action: Selector) { self.id = id; super.init(target: target, action: action) }
     required init?(coder: NSCoder) { fatalError() }
 }
@@ -107,7 +107,22 @@ final class Panel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
 
-final class Flipped: NSView { override var isFlipped: Bool { true } }
+class Flipped: NSView { override var isFlipped: Bool { true } }
+
+/// One result row, built once and refilled on every update.
+final class Row: Flipped {
+    let icon = NSImageView(), name = NSTextField(labelWithString: ""), sub = NSTextField(labelWithString: "")
+    var click: RowClick!
+    init(target: AnyObject, action: Selector) {
+        super.init(frame: .zero)
+        wantsLayer = true; layer?.cornerRadius = 12
+        name.font = .systemFont(ofSize: 15, weight: .medium)
+        sub.font = .systemFont(ofSize: 11.5); sub.lineBreakMode = .byTruncatingMiddle
+        [icon, name, sub].forEach(addSubview)
+        click = RowClick(id: -1, target: target, action: action); addGestureRecognizer(click)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+}
 
 enum Skin { case spotlight, windows }
 
@@ -143,6 +158,12 @@ final class Launcher: NSObject, NSTextFieldDelegate {
     var searchFiles = true
     var width: CGFloat = 680
     let fieldH: CGFloat = 60, rowH: CGFloat = 46
+    var rows: [Row] = []
+    let line = NSView()
+    var icons: [Int: NSImage] = [:]
+    var drawn: (ids: [Int], sel: Int?, wanted: Int?, width: CGFloat)? = nil
+    var fileTimer: Timer? = nil
+    var filesPending = false
 
     init(catalog: Catalog = Catalog(), brain: Brain = Verified(), gather: Bool = true) {
         self.catalog = catalog; self.brain = brain
@@ -181,6 +202,7 @@ final class Launcher: NSObject, NSTextFieldDelegate {
             g.cornerRadius = windows ? 8 : 28
         }
         field.font = windows ? .systemFont(ofSize: 15) : .systemFont(ofSize: 26)
+        drawn = nil
         draw()
     }
 
@@ -235,7 +257,15 @@ final class Launcher: NSObject, NSTextFieldDelegate {
     }
 
     @objc func filesChanged(_ n: Notification) {
-        guard let fq = n.object as? NSMetadataQuery, fq === fileQuery else { return }
+        guard let fq = n.object as? NSMetadataQuery, fq === fileQuery, !filesPending else { return }
+        filesPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            self?.filesPending = false
+            if let self, fq === self.fileQuery { self.reindexFiles(fq) }
+        }
+    }
+
+    func reindexFiles(_ fq: NSMetadataQuery) {
         fq.disableUpdates(); defer { fq.enableUpdates() }
         var out: [Item] = []
         for i in 0..<min(fq.resultCount, 200) {
@@ -253,7 +283,10 @@ final class Launcher: NSObject, NSTextFieldDelegate {
     func controlTextDidChange(_ obj: Notification) {
         let q = field.stringValue
         show(brain.type(q))
-        startFileQuery(q)
+        fileTimer?.invalidate(); fileQuery?.stop(); fileQuery = nil
+        fileTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: false) { [weak self] _ in
+            self?.startFileQuery(q)
+        }
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
@@ -283,63 +316,61 @@ final class Launcher: NSObject, NSTextFieldDelegate {
     }
 
     /// The panel grows downward from a fixed top edge, like Spotlight.
-    var top: CGFloat? = nil
+    var top: CGFloat? = nil { didSet { drawn = nil } }
 
     func draw() {
-        content.subviews.filter { $0 !== field && $0 !== lens }.forEach { $0.removeFromSuperview() }
-        if skin == .windows { drawWindows(); return }
+        if skin == .windows {
+            drawn = nil; rows = []
+            content.subviews.filter { $0 !== field && $0 !== lens }.forEach { $0.removeFromSuperview() }
+            drawWindows(); return
+        }
+        let state = (ids: screen, sel: selected, wanted: wanted, width: width)
+        if let d = drawn, d.ids == state.ids, d.sel == state.sel, d.wanted == state.wanted, d.width == state.width { return }
+        drawn = state
+        if content.subviews.contains(where: { !($0 is Row) && $0 !== field && $0 !== lens && $0 !== line }) {
+            content.subviews.filter { !($0 is Row) && $0 !== field && $0 !== lens && $0 !== line }.forEach { $0.removeFromSuperview() }
+        }
         content.layer?.backgroundColor = nil; content.layer?.borderWidth = 0; content.layer?.cornerRadius = 0
         lens.contentTintColor = .secondaryLabelColor
-        let windows = false
         let items = screen.compactMap { catalog.byId[$0] }
-        let headerH: CGFloat = windows && !items.isEmpty ? 30 : 0
-        let h = items.isEmpty ? fieldH : fieldH + 14 + headerH + CGFloat(items.count) * rowH
+        let h = items.isEmpty ? fieldH : fieldH + 14 + CGFloat(items.count) * rowH
         var f = panel.frame
         let t = top ?? f.maxY
-        f.size = NSSize(width: width, height: h); f.origin.y = t - h
-        panel.setFrame(f, display: true)
-        content.frame = NSRect(x: 0, y: 0, width: width, height: h)
-        lens.frame = NSRect(x: 22, y: (fieldH - 26) / 2, width: 26, height: 26)
-        let fh: CGFloat = windows ? 24 : 34
-        field.frame = NSRect(x: 58, y: (fieldH - fh) / 2, width: width - 80, height: fh)
-        guard !items.isEmpty else { return }
-        let line = NSView(frame: NSRect(x: 0, y: fieldH, width: width, height: 1))
-        line.wantsLayer = true; line.layer?.backgroundColor = NSColor.separatorColor.cgColor
-        content.addSubview(line)
-        if windows {
-            let hd = NSTextField(labelWithString: "Best match")
-            hd.font = .systemFont(ofSize: 13, weight: .semibold); hd.textColor = .secondaryLabelColor
-            hd.frame = NSRect(x: 22, y: fieldH + 10, width: 200, height: 18)
-            content.addSubview(hd)
+        if f.height != h || f.width != width || f.maxY != t {
+            f.size = NSSize(width: width, height: h); f.origin.y = t - h
+            panel.setFrame(f, display: true)
+            content.frame = NSRect(x: 0, y: 0, width: width, height: h)
+            lens.frame = NSRect(x: 22, y: (fieldH - 26) / 2, width: 26, height: 26)
+            field.frame = NSRect(x: 58, y: (fieldH - 34) / 2, width: width - 80, height: 34)
+            line.frame = NSRect(x: 0, y: fieldH, width: width, height: 1)
         }
-        for (i, it) in items.enumerated() {
-            let r = Flipped(frame: NSRect(x: 10, y: fieldH + 7 + headerH + CGFloat(i) * rowH, width: width - 20, height: rowH - 2))
-            r.wantsLayer = true
-            r.layer?.cornerRadius = windows ? 6 : 12
-            let sel = it.id == selected
-            if sel { r.layer?.backgroundColor = (windows ? NSColor.white.withAlphaComponent(0.12) : NSColor.controlAccentColor).cgColor }
-            if it.id == wanted {
-                r.layer?.borderWidth = 3
-                r.layer?.borderColor = NSColor.systemYellow.cgColor
-            }
-            let icon = NSImageView(image: NSWorkspace.shared.icon(forFile: it.isApp || FileManager.default.fileExists(atPath: it.path) ? it.path : "/System/Library/CoreServices/Finder.app"))
-            if !FileManager.default.fileExists(atPath: it.path) {
-                icon.image = NSWorkspace.shared.icon(for: .pdf)
-            }
-            icon.frame = NSRect(x: 10, y: 6, width: 32, height: 32)
-            let name = NSTextField(labelWithString: it.name)
-            name.font = .systemFont(ofSize: 15, weight: .medium)
-            name.textColor = sel && !windows ? .white : .labelColor
-            name.frame = NSRect(x: 52, y: 4, width: width - 100, height: 20)
-            let sub = NSTextField(labelWithString: it.isApp ? "Application" :
-                (it.path as NSString).deletingLastPathComponent.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
-            sub.font = .systemFont(ofSize: 11.5)
-            sub.textColor = sel && !windows ? NSColor.white.withAlphaComponent(0.8) : .secondaryLabelColor
-            sub.lineBreakMode = .byTruncatingMiddle
-            sub.frame = NSRect(x: 52, y: 24, width: width - 100, height: 16)
-            [icon, name, sub].forEach(r.addSubview)
-            r.addGestureRecognizer(RowClick(id: it.id, target: self, action: #selector(clicked(_:))))
-            content.addSubview(r)
+        if line.superview == nil {
+            line.wantsLayer = true; line.layer?.backgroundColor = NSColor.separatorColor.cgColor
+            content.addSubview(line)
+        }
+        line.isHidden = items.isEmpty
+        while rows.count < items.count {
+            let r = Row(target: self, action: #selector(clicked(_:)))
+            rows.append(r); content.addSubview(r)
+        }
+        for (i, r) in rows.enumerated() {
+            guard i < items.count else { r.isHidden = true; continue }
+            let it = items[i], sel = it.id == selected
+            r.isHidden = false
+            r.frame = NSRect(x: 10, y: fieldH + 7 + CGFloat(i) * rowH, width: width - 20, height: rowH - 2)
+            r.layer?.backgroundColor = sel ? NSColor.controlAccentColor.cgColor : nil
+            r.layer?.borderWidth = it.id == wanted ? 3 : 0
+            r.layer?.borderColor = NSColor.systemYellow.cgColor
+            r.icon.image = icon(it)
+            r.icon.frame = NSRect(x: 10, y: 6, width: 32, height: 32)
+            r.name.stringValue = it.name
+            r.name.textColor = sel ? .white : .labelColor
+            r.name.frame = NSRect(x: 52, y: 4, width: width - 100, height: 20)
+            r.sub.stringValue = it.isApp ? "Application" :
+                (it.path as NSString).deletingLastPathComponent.replacingOccurrences(of: NSHomeDirectory(), with: "~")
+            r.sub.textColor = sel ? NSColor.white.withAlphaComponent(0.8) : .secondaryLabelColor
+            r.sub.frame = NSRect(x: 52, y: 24, width: width - 100, height: 16)
+            r.click.id = it.id
         }
     }
 
@@ -435,6 +466,13 @@ final class Launcher: NSObject, NSTextFieldDelegate {
         }
     }
 
+    func icon(_ it: Item) -> NSImage {
+        if let i = icons[it.id] { return i }
+        let i = it.isApp || FileManager.default.fileExists(atPath: it.path)
+            ? NSWorkspace.shared.icon(forFile: it.path) : NSWorkspace.shared.icon(for: .pdf)
+        icons[it.id] = i; return i
+    }
+
     @objc func clicked(_ g: RowClick) { selected = g.id; open() }
 
     var onOpen: ((Item) -> Void)? = nil
@@ -455,13 +493,14 @@ final class Launcher: NSObject, NSTextFieldDelegate {
             top = s.maxY - s.height * 0.2
             panel.setFrameOrigin(NSPoint(x: s.midX - width / 2, y: top! - fieldH))
         }
+        drawn = nil
         show(brain.reset())                               // reset_correct: the recents
         panel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         panel.makeFirstResponder(field)
     }
 
-    func hide() { fileQuery?.stop(); panel.orderOut(nil) }
+    func hide() { fileTimer?.invalidate(); fileQuery?.stop(); fileQuery = nil; panel.orderOut(nil) }
 }
 
 // MARK: - Hotkey: Command-Space (Spotlight's own shortcut is turned off)
